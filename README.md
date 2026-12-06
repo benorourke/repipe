@@ -21,6 +21,20 @@ def transformed(context: AssetContext) -> pl.LazyFrame:
     ...
 ```
 
+## Files with different columns
+
+When an asset gains a column, the files written before it don't have it. `schema_evolution` on the Parquet and Arrow
+storage says what reading it does:
+
+```python
+@asset(storage=ParquetStorageConfig(schema_evolution=SchemaEvolution.STRICT))
+def features(context: AssetContext) -> pl.LazyFrame:
+    ...
+```
+
+- `UNION` (the default) reads every column, null where a file lacks it. A column whose type changed raises.
+- `STRICT` raises a `SchemaError`.
+
 ## Setting up a project
 
 `repipe` isn't published, so add it as a local editable dependency to your own `uv` project:

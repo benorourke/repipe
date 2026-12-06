@@ -57,6 +57,19 @@ class Mode(enum.StrEnum):
         `primary_key`/`is_duplicate`, capped at `max_rows_per_file` (unset = one file). """
 
 
+class SchemaEvolution(enum.StrEnum):
+    """ What reading an asset does when its files don't all have the same columns. """
+
+    STRICT = "strict"
+    """ Raises a `SchemaError`. """
+
+    UNION = "union"
+    """ Reads every column of every file, null where a file lacks it. A column that changed type still raises. """
+
+
+DEFAULT_SCHEMA_EVOLUTION = SchemaEvolution.UNION
+
+
 class BaseStorageConfig(BaseModel):
     """ Everything inheriting StorageConfig must have optionals as the other fields """
     model_config = {"arbitrary_types_allowed": True}
@@ -71,11 +84,15 @@ class BaseStorageConfig(BaseModel):
         """ Hook for a storage backend to reject an `@asset` function shape it can't represent. """
 
 
-class ParquetStorageConfig(BaseStorageConfig):
+class ColumnarStorageConfig(BaseStorageConfig):
+    schema_evolution: SchemaEvolution = DEFAULT_SCHEMA_EVOLUTION
+
+
+class ParquetStorageConfig(ColumnarStorageConfig):
     pass
 
 
-class ArrowStorageConfig(BaseStorageConfig):
+class ArrowStorageConfig(ColumnarStorageConfig):
     pass
 
 
@@ -450,7 +467,9 @@ class PolarsPartitionedStorage[ConfigType](
     Partition key columns are kept inside the files as well as in the directory names. """
 
     @abstractmethod
-    def scan(self, source: Path | list[Path], hive_schema: dict[str, pl.DataType] | None) -> pl.LazyFrame:
+    def scan(
+            self, source: Path | list[Path], hive_schema: dict[str, pl.DataType] | None, schema_evolution: SchemaEvolution,
+    ) -> pl.LazyFrame:
         """ `hive_schema` is `None` for an unpartitioned asset. """
         raise NotImplementedError()
 
@@ -462,9 +481,10 @@ class PolarsPartitionedStorage[ConfigType](
     def sink(self, lf: pl.LazyFrame, path: Path | pl.PartitionBy) -> None:
         raise NotImplementedError()
 
-    def scan_asset(self, asset: Asset, source: Path | list[Path]) -> pl.LazyFrame:
+    def scan_asset(self, asset: Asset, source: Path | list[Path], config: ConfigType | None = None) -> pl.LazyFrame:
         settings = asset.settings.partition
-        return self.scan(source, settings.hive_schema if settings else None)
+        evolution = config.schema_evolution if isinstance(config, ColumnarStorageConfig) else DEFAULT_SCHEMA_EVOLUTION
+        return self.scan(source, settings.hive_schema if settings else None, evolution)
 
     def before_write(self, config: ConfigType, asset: Asset, frame: pl.DataFrame | pl.LazyFrame, directory: Path) -> None:
         """ Called with exactly what is about to be written (partition columns included) and the asset's
@@ -520,11 +540,11 @@ class PolarsPartitionedStorage[ConfigType](
         # Spelled out rather than `**`, which would also pick up assets nested in here by `schemas`
         settings = asset.settings.partition
         levels = [f"{name}=*" for name in settings.columns] if settings else []
-        return self.scan_asset(asset, self.asset_dir(asset).joinpath(*levels, f"*.{self.extension}"))
+        return self.scan_asset(asset, self.asset_dir(asset).joinpath(*levels, f"*.{self.extension}"), config)
 
     def load_previous(self, config: ConfigType, asset: Asset) -> pl.LazyFrame | None:
         parts = sorted(self.existing_parts(asset))
-        return self.scan_asset(asset, parts) if parts else None
+        return self.scan_asset(asset, parts, config) if parts else None
 
     def consolidate(self, config: ConfigType, asset: Asset, partition: PartitionKey | None = None) -> None:
         if asset.settings.partition is None:
@@ -538,7 +558,7 @@ class PolarsPartitionedStorage[ConfigType](
         if not old_parts:
             return
 
-        frame = self.scan_asset(asset, old_parts)
+        frame = self.scan_asset(asset, old_parts, config)
         base_config = cast(BaseStorageConfig, config)
         primary_key = asset.settings.primary_key
         if primary_key is not None:
@@ -621,13 +641,48 @@ def _with_key_columns(asset: Asset, lf: pl.LazyFrame, key: PartitionKey) -> pl.L
     return lf
 
 
+def _files_of(source: Path | list[Path]) -> list[Path]:
+    return sorted(Path(path) for path in (glob.glob(str(source)) if isinstance(source, Path) else source))
+
+
+def _union_schema(
+    source: Path | list[Path], read_schema: Callable[[Path], Mapping[str, pl.DataType]],
+) -> tuple[list[Path], dict[str, pl.DataType]] | None:
+    """ The files and the union of their columns, or None if they all have the same ones. Raises if a column's type
+    differs between files. """
+    files = _files_of(source)
+    if len(files) < 2:
+        return None
+    schemas = [dict(read_schema(file)) for file in files]
+    if all(schema == schemas[0] for schema in schemas[1:]):
+        return None
+    union: dict[str, pl.DataType] = {}
+    first_seen: dict[str, Path] = {}
+    for file, schema in zip(files, schemas):
+        for name, dtype in schema.items():
+            if name not in union:
+                union[name], first_seen[name] = dtype, file
+            elif union[name] != dtype:
+                raise pl.exceptions.SchemaError(
+                    f"column {name!r} is {union[name]!r} in {first_seen[name]} but {dtype!r} in {file}"
+                )
+    return files, union
+
+
 # PARQUET
 class ParquetPolars(PolarsPartitionedStorage[ParquetStorageConfig]):
     extension = "parquet"
 
-    def scan(self, source: Path | list[Path], hive_schema: dict[str, pl.DataType] | None) -> pl.LazyFrame:
+    def scan(
+            self, source: Path | list[Path], hive_schema: dict[str, pl.DataType] | None, schema_evolution: SchemaEvolution,
+    ) -> pl.LazyFrame:
         # Polars only turns hive on by itself for a bare directory, not a glob or a list of files.
-        return pl.scan_parquet(source, hive_partitioning=hive_schema is not None, hive_schema=hive_schema)
+        hive = {"hive_partitioning": hive_schema is not None, "hive_schema": hive_schema}
+        union = _union_schema(source, pl.read_parquet_schema) if schema_evolution is SchemaEvolution.UNION else None
+        if union is None:
+            return pl.scan_parquet(source, **hive)
+        # not extra_columns="ignore": that drops columns the first file doesn't have
+        return pl.scan_parquet(source, schema=union[1], missing_columns="insert", **hive)
 
     def write(self, df: pl.DataFrame, path: Path) -> None:
         df.write_parquet(path)
@@ -644,8 +699,18 @@ class ParquetPolars(PolarsPartitionedStorage[ParquetStorageConfig]):
 class ArrowPolars(PolarsPartitionedStorage[ArrowStorageConfig]):
     extension = "arrow"  # TODO is this the right extension?
 
-    def scan(self, source: Path | list[Path], hive_schema: dict[str, pl.DataType] | None) -> pl.LazyFrame:
-        return pl.scan_ipc(source, hive_partitioning=hive_schema is not None, hive_schema=hive_schema)
+    def scan(
+            self, source: Path | list[Path], hive_schema: dict[str, pl.DataType] | None, schema_evolution: SchemaEvolution,
+    ) -> pl.LazyFrame:
+        hive = {"hive_partitioning": hive_schema is not None, "hive_schema": hive_schema}
+        union = _union_schema(source, pl.read_ipc_schema)
+        if union is None:
+            return pl.scan_ipc(source, **hive)
+        if schema_evolution is SchemaEvolution.STRICT:
+            # polars doesn't raise here, it drops the columns the first file doesn't have
+            raise pl.exceptions.SchemaError(f"the files of {source} don't all have the same columns")
+        # scan_ipc has no missing_columns
+        return pl.concat([pl.scan_ipc([file], **hive) for file in union[0]], how="diagonal")
 
     def write(self, df: pl.DataFrame, path: Path) -> None:
         df.write_ipc(path)
@@ -696,7 +761,9 @@ class CsvPolars(PolarsPartitionedStorage[CsvStorageConfig]):
         return CsvStorageConfig
 
     # Without a recorded schema
-    def scan(self, source: Path | list[Path], hive_schema: dict[str, pl.DataType] | None) -> pl.LazyFrame:
+    def scan(
+            self, source: Path | list[Path], hive_schema: dict[str, pl.DataType] | None, schema_evolution: SchemaEvolution,
+    ) -> pl.LazyFrame:
         if hive_schema is None:
             return pl.scan_csv(source)
         # No hive support for csv, so key columns come from the files. Read them as text first,
@@ -710,10 +777,10 @@ class CsvPolars(PolarsPartitionedStorage[CsvStorageConfig]):
     def sink(self, lf: pl.LazyFrame, path: Path | pl.PartitionBy) -> None:
         lf.with_columns(self._zones_to_utc(lf.collect_schema())).sink_csv(path)
 
-    def scan_asset(self, asset: Asset, source: Path | list[Path]) -> pl.LazyFrame:
+    def scan_asset(self, asset: Asset, source: Path | list[Path], config: CsvStorageConfig | None = None) -> pl.LazyFrame:
         record = self._read_record(self.schema_path(asset))
         if record is None:
-            return super().scan_asset(asset, source)
+            return super().scan_asset(asset, source, config)
         return self._scan_recorded(asset, source, record)
 
     def _scan_recorded(self, asset: Asset, source: Path | list[Path], record: _CsvSchemaRecord) -> pl.LazyFrame:
