@@ -1,6 +1,7 @@
 from repipe.storage.storage import (
     ArrowStorageConfig,
     BaseStorageConfig,
+    ColumnarStorageConfig,
     CsvStorageConfig,
     JsonStorageConfig,
     LGBMModel,
@@ -8,6 +9,7 @@ from repipe.storage.storage import (
     Mode,
     ParquetStorageConfig,
     PickleStorageConfig,
+    SchemaEvolution,
     SingleObjectStorageConfig,
     StorageConfig,
     StorageType,
@@ -20,6 +22,7 @@ from repipe.storage.storage import (
 __all__ = [
     "ArrowStorageConfig",
     "BaseStorageConfig",
+    "ColumnarStorageConfig",
     "CsvStorageConfig",
     "JsonStorageConfig",
     "LGBMModel",
@@ -27,6 +30,7 @@ __all__ = [
     "Mode",
     "ParquetStorageConfig",
     "PickleStorageConfig",
+    "SchemaEvolution",
     "SingleObjectStorageConfig",
     "StorageConfig",
     "StorageType",
