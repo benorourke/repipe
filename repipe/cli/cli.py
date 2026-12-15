@@ -13,7 +13,7 @@ from repipe.runtime import build as build_assets
 from repipe.runtime import run as run_assets
 from repipe.runtime import test as run_tests
 from repipe.storage import consolidate as consolidate_asset, get_storage_concrete
-from repipe.storage.storage import staging_root
+from repipe.storage.storage import scratch_root, staging_root
 from repipe.testing import DataQualityError
 
 app = typer.Typer()
@@ -143,13 +143,14 @@ def partitions(
 def clear(
         selectors: list[str] = typer.Argument(None, help=_SELECTOR_HELP),
         partition: list[str] = typer.Option([], "--partition", help=_PARTITION_HELP),
-        staging: bool = typer.Option(False, "--staging", help="Only delete staging left behind by crashed runs. A run in progress will fail."),
+        staging: bool = typer.Option(False, "--staging", help="Only delete the staging and scratch directories left behind by crashed runs. A run in progress will fail."),
 ):
     """ Deletes the selected assets' data (or some of their partitions). """
     runtime = _build_runtime(selectors)
     if staging:
         for base_storage_path in {asset.base_storage_path for asset in _selected_assets(runtime)}:
             shutil.rmtree(staging_root(base_storage_path), ignore_errors=True)
+            shutil.rmtree(scratch_root(base_storage_path), ignore_errors=True)
         return
     if not selectors:
         raise typer.BadParameter("select the assets to clear - this deletes their data")
