@@ -259,6 +259,15 @@ def staging_root(base_storage_path: Path) -> Path:
     return base_storage_path / ".repipe" / "staging"
 
 
+def scratch_root(base_storage_path: Path) -> Path:
+    """ Where an asset function's working files go, beside the staging directory for the same reasons. """
+    return base_storage_path / ".repipe" / "scratch"
+
+
+def scratch_dir(base_storage_path: Path, run_id: str) -> Path:
+    return scratch_root(base_storage_path) / run_id
+
+
 def staging_dir(base_storage_path: Path, run_id: str) -> Path:
     return staging_root(base_storage_path) / run_id
 

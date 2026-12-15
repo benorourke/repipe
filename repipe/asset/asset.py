@@ -152,6 +152,10 @@ class Asset(BaseModel):
 class AssetContext(BaseModel):
     manifest: Asset
     dependencies: Sequence[str]
+    scratch_dir: Path | None = None
+    """ A directory for the function's own working files, made when the function takes a `context`. It is removed once the run's writes are done,
+    whether the run worked or not. A lazy frame the function returns is computed while it is written, after the function has returned, so any file
+    that frame reads belongs here. """
 
 
 type AssetFunc = Callable[..., AssetReturnType | Coroutine[Any, Any, AssetReturnType]]

@@ -21,6 +21,20 @@ def transformed(context: AssetContext) -> pl.LazyFrame:
     ...
 ```
 
+## Working files
+
+A function that takes `context` gets `context.scratch_dir`, an empty directory for its own working files. Repipe removes it once the run's writes are done, whether the run
+worked or not, and `repipe clear --staging` removes any left behind by a run that was killed. This matters for an asset that returns a lazy frame: the frame is only computed
+while it is written, after the function has returned, so a file it reads can't be in a directory the function cleans up itself.
+
+```python
+@asset(dependencies=["raw_data"])
+def features(raw_data: pl.LazyFrame, context: AssetContext) -> pl.LazyFrame:
+    staged = context.scratch_dir / "stage.parquet"
+    raw_data.sink_parquet(staged)
+    return pl.scan_parquet(staged).with_columns(...)
+```
+
 ## Files with different columns
 
 When an asset gains a column, the files written before it don't have it. `schema_evolution` on the Parquet and Arrow

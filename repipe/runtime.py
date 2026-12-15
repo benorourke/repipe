@@ -1,10 +1,12 @@
 import inspect
 import itertools
+import shutil
 import types
 import typing
 from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, AsyncIterator, Iterable, Iterator, Mapping, cast
 
 import duckdb
@@ -15,6 +17,7 @@ from repipe.asset.asset import Asset, AssetContext, AssetFunction, Output
 from repipe.cli.selector import GraphNode, NodeKind, ResourceQuery, topologically_sorted
 from repipe.storage import get_storage_concrete
 from repipe.storage.session import WriteSession
+from repipe.storage.storage import scratch_dir
 from repipe.testing.data_quality import (
     DataQualityError,
     DataQualityResult,
@@ -122,16 +125,19 @@ async def materialize_function(
         selected: Iterable[str] | None = None,
 ) -> None:
     outputs = [cast(Asset, graph[name].obj) for name in function.outputs]
-    kwargs = _resolve_inputs(function, outputs, graph)
-
-    session = WriteSession(outputs, new_run_id(), function.is_multi)
+    run_id = new_run_id()
+    scratch = scratch_dir(outputs[0].base_storage_path, run_id)
+    session = WriteSession(outputs, run_id, function.is_multi)
     try:
+        kwargs = _resolve_inputs(function, outputs, graph, scratch)
         async for write in _iter_writes(function, kwargs):
             session.stage(write.asset, _duckdb_relation_to_polars(write.data), write.partition)
         session.finish()
     except BaseException:
         session.abort()
         raise
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
 
     unselected = [name for name in function.outputs if selected is not None and name not in selected]
     if function.is_multi:
@@ -141,11 +147,14 @@ async def materialize_function(
         print(f"materialized {function.name}")
 
 
-def _resolve_inputs(function: AssetFunction, outputs: list[Asset], graph: dict[str, GraphNode]) -> dict[str, Any]:
+def _resolve_inputs(function: AssetFunction, outputs: list[Asset], graph: dict[str, GraphNode], scratch: Path) -> dict[str, Any]:
     own_outputs = {asset.name: asset for asset in outputs}
-    context = AssetContext(manifest=outputs[0], dependencies=function.dependency_names)
-
     parameters = inspect.signature(function.func).parameters
+    wants_context = "context" in parameters
+    if wants_context:
+        scratch.mkdir(parents=True, exist_ok=True)
+    context = AssetContext(manifest=outputs[0], dependencies=function.dependency_names, scratch_dir=scratch if wants_context else None)
+
     try:
         annotations = typing.get_type_hints(function.func)
     except Exception:  # unresolvable forward reference - fall back to the raw annotations
