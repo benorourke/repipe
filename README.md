@@ -49,6 +49,13 @@ def features(context: AssetContext) -> pl.LazyFrame:
 - `UNION` (the default) reads every column, null where a file lacks it. A column whose type changed raises.
 - `STRICT` raises a `SchemaError`.
 
+## Disabling an asset
+
+`@asset(enabled=False)` takes an asset out of the graph, as dbt's `enabled: false` does. Nothing selects, runs or
+tests it (so a bare `repipe run` skips it, and naming it finds nothing), and its stored data is left alone. An enabled
+asset or test that takes a disabled one is an error when the project loads. A `@multi_asset(enabled=False)` disables
+all of its outputs.
+
 ## Setting up a project
 
 `repipe` isn't published, so add it as a local editable dependency to your own `uv` project:

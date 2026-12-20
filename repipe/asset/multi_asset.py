@@ -25,10 +25,12 @@ def multi_asset(
         outputs: dict[str, MultiAssetOut],
         dependencies: list[str] | list[Dependency] | None = None,
         labels: Sequence[str] | None = None,
+        enabled: bool = True,
 ) -> Callable[[AssetFunc], AssetFunc]:
     """ One function producing several assets. It returns a `dict` keyed by output name, or
     yields `Output(data, asset=name)`. Selecting any of its outputs runs it and writes all of
-    them. `labels` apply to every output. """
+    them. `labels` apply to every output. `enabled=False` disables every output - the function is one unit, so
+    it can't be half on. """
 
     def decorator(inner_func: AssetFunc) -> AssetFunc:
         if not outputs:
@@ -38,6 +40,7 @@ def multi_asset(
                 inner_func, is_multi=True, storage=output.storage, primary_key=output.primary_key,
                 schemas=output.schemas, labels=frozenset([*output.labels, *(labels or [])]),
                 partition=output.partition, tests=output.tests, is_required=output.is_required,
+                enabled=enabled,
             )
             for name, output in outputs.items()
         }
