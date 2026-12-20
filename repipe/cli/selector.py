@@ -46,8 +46,14 @@ def build_graph(assets: Mapping[str, Asset]) -> dict[str, GraphNode]:
     """ Builds one combined graph of assets and the data quality tests attached to them.
     A test's upstream is the asset(s) it's declared on, and it inherits that asset's labels. """
     nodes: dict[str, GraphNode] = {}
+    disabled = {name for name, manifest in assets.items() if not manifest.settings.enabled}
 
     for asset_name, manifest in assets.items():
+        if asset_name in disabled:
+            continue
+        needed = (set(manifest.function.dependency_names) - set(manifest.function.outputs)) & disabled
+        if needed:
+            raise ValueError(f"asset {asset_name!r} depends on {sorted(needed)!r}, which is disabled")
         labels = manifest.settings.labels
 
         nodes[asset_name] = GraphNode(
@@ -61,6 +67,9 @@ def build_graph(assets: Mapping[str, Asset]) -> dict[str, GraphNode]:
 
         for test in manifest.settings.tests or []:
             registered = getattr(test, "__data_quality_test__")
+            if needed := set(inspect.signature(registered.func).parameters) & disabled:
+                raise ValueError(
+                    f"test {asset_name}::{registered.name} takes {sorted(needed)!r}, which is disabled")
             test_id = f"{asset_name}::{registered.name}"
             nodes[test_id] = GraphNode(
                 id=test_id,

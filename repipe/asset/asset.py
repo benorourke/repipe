@@ -62,6 +62,9 @@ class AssetSettings(BaseModel):
     partition: PartitionSettings | None = None
     tests: Sequence[DataQualityTest] | None = None
     is_required: bool = True
+    enabled: bool = True
+    """ A disabled asset is left out of the graph: nothing selects, runs or tests it, and an enabled asset or
+    test that takes it is an error. Its stored data is untouched. """
 
     @field_validator("primary_key", mode="before")
     @classmethod
@@ -194,6 +197,7 @@ def asset(
         labels: Sequence[str] | None = None,
         partition: PartitionSettings | None = None,
         tests: Sequence[DataQualityTest] | None = None,
+        enabled: bool = True,
 ) -> Callable[[AnyFunc], AnyFunc]:
     """ A pickle or JSON asset can return any value, so its return annotation isn't held to `AssetReturnType`. """
 
@@ -209,6 +213,7 @@ def asset(
         labels: Sequence[str] | None = None,
         partition: PartitionSettings | None = None,
         tests: Sequence[DataQualityTest] | None = None,
+        enabled: bool = True,
 ) -> Callable[[AssetFunc], AssetFunc]: ...
 
 
@@ -222,6 +227,7 @@ def asset(
         labels: Sequence[str] | None = None,
         partition: PartitionSettings | None = None,
         tests: Sequence[DataQualityTest] | None = None,
+        enabled: bool = True,
 ) -> Any:
     """ Supports both bare `@asset` and parameterized `@asset(...)` usage - the `@overload`s
     above exist only so a type checker picks the right return type for each form. """
@@ -229,7 +235,7 @@ def asset(
     def decorator(inner_func: AssetFunc) -> AssetFunc:
         settings = _resolve_settings(
             inner_func, is_multi=False, storage=storage, primary_key=primary_key, schemas=schemas,
-            labels=frozenset(labels or []), partition=partition, tests=tests, is_required=True,
+            labels=frozenset(labels or []), partition=partition, tests=tests, is_required=True, enabled=enabled,
         )
         return _register(inner_func, {inner_func.__name__: settings}, dependencies, is_multi=False)
 
@@ -243,7 +249,7 @@ def _resolve_settings(
         inner_func: AssetFunc, is_multi: bool, *,
         storage: StorageType | StorageConfig | None, primary_key: PrimaryKey | None, schemas: list[str] | None,
         labels: frozenset[str], partition: PartitionSettings | None, tests: Sequence[DataQualityTest] | None,
-        is_required: bool,
+        is_required: bool, enabled: bool,
 ) -> AssetSettings:
     """ Builds one output's `AssetSettings`, shared by `@asset` and `@multi_asset` - each just
     supplies the same per-output kwargs, `@asset`'s own or one `MultiAssetOut`'s. """
@@ -254,7 +260,7 @@ def _resolve_settings(
         resolved_storage.check_compatible(inner_func, partition)
     return AssetSettings(
         storage=resolved_storage, primary_key=primary_key, schemas=schemas, labels=labels,
-        partition=partition, tests=tests, is_required=is_required,
+        partition=partition, tests=tests, is_required=is_required, enabled=enabled,
     )
 
 
