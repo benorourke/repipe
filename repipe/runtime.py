@@ -1,6 +1,7 @@
 import inspect
 import itertools
 import shutil
+import time
 import types
 import typing
 from collections import Counter
@@ -98,13 +99,10 @@ async def _materialize_selected(runtime: Runtime) -> AsyncIterator[AssetFunction
     """ Runs each selected asset's function once, however many of its outputs are selected. """
     nodes = [node for node in runtime.selected_nodes() if node.kind == NodeKind.ASSET]
     selected = {node.id for node in nodes}
-    done: set[int] = set()
-    for node in nodes:
-        function = cast(Asset, node.obj).function
-        if id(function) not in done:
-            done.add(id(function))
-            await materialize_function(function, runtime.graph, selected)
-            yield function
+    functions = {id(function): function for function in (cast(Asset, node.obj).function for node in nodes)}
+    for position, function in enumerate(functions.values(), start=1):
+        await materialize_function(function, runtime.graph, selected, progress=f"[{position}/{len(functions)}] ")
+        yield function
 
 
 async def materialize(asset: Asset, graph: dict[str, GraphNode]) -> None:
@@ -123,7 +121,13 @@ async def materialize_function(
         function: AssetFunction,
         graph: dict[str, GraphNode],
         selected: Iterable[str] | None = None,
+        progress: str = "",
 ) -> None:
+    """ Runs `function` and writes its outputs, printing a line as it starts and another as it finishes or fails.
+    `progress` is put in front of both, to say how far through a run this is. """
+    taking = f" (takes {', '.join(function.dependency_names)})" if function.dependency_names else ""
+    _announce(f"{progress}starting {function.name}{taking}")
+    started = time.monotonic()
     outputs = [cast(Asset, graph[name].obj) for name in function.outputs]
     run_id = new_run_id()
     scratch = scratch_dir(outputs[0].base_storage_path, run_id)
@@ -133,18 +137,33 @@ async def materialize_function(
         async for write in _iter_writes(function, kwargs):
             session.stage(write.asset, _duckdb_relation_to_polars(write.data), write.partition)
         session.finish()
-    except BaseException:
+    except BaseException as error:
+        _announce(f"{progress}failed {function.name} after {_duration(time.monotonic() - started)}: {type(error).__name__}")
         session.abort()
         raise
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
     unselected = [name for name in function.outputs if selected is not None and name not in selected]
+    produced = ""
     if function.is_multi:
-        note = f" ({', '.join(unselected)} not selected)" if unselected else ""
-        print(f"materialized {function.name} -> {', '.join(function.outputs)}{note}")
-    else:
-        print(f"materialized {function.name}")
+        produced = f" -> {', '.join(function.outputs)}"
+        if unselected:
+            produced += f" ({', '.join(unselected)} not selected)"
+    _announce(f"{progress}materialized {function.name}{produced} in {_duration(time.monotonic() - started)}")
+
+
+def _announce(message: str) -> None:
+    """ Prints `message` with the local time, flushed so it shows while a long asset is still running. """
+    print(f"{datetime.now():%H:%M:%S} {message}", flush=True)
+
+
+def _duration(seconds: float) -> str:
+    if seconds < 60:
+        return f"{seconds:.1f}s"
+    minutes, seconds = divmod(round(seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h {minutes}m {seconds}s" if hours else f"{minutes}m {seconds}s"
 
 
 def _resolve_inputs(function: AssetFunction, outputs: list[Asset], graph: dict[str, GraphNode], scratch: Path) -> dict[str, Any]:
